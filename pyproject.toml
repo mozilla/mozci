@@ -11,7 +11,7 @@ authors = [
 mozci = 'mozci.console.application:cli'
 
 [tool.poetry.dependencies]
-python = ">=3.10,<4"
+python = ">=3.14,<4"
 taskcluster_urls = "~13"
 appdirs = "~1"
 loguru = "~0"

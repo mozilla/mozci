@@ -1,4 +1,4 @@
-FROM python:3.10-alpine
+FROM python:3.14-alpine
 
 # Add mozci source code and setup instructions
 WORKDIR /src

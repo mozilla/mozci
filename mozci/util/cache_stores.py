@@ -5,6 +5,7 @@ import shutil
 import tarfile
 import tempfile
 import threading
+from compression import zstd
 
 import taskcluster
 from cachy.contracts.store import Store
@@ -17,13 +18,9 @@ from mozci.util.taskcluster import get_taskcluster_options
 
 
 def extract_tar_zst(path, dest):
-    import zstandard
-
-    dctx = zstandard.ZstdDecompressor()
-    with open(path, "rb") as f:
-        with dctx.stream_reader(f) as reader:
-            with tarfile.open(mode="r|", fileobj=reader) as tar:
-                tar.extractall(dest)
+    with zstd.ZstdFile(path) as reader:
+        with tarfile.open(mode="r|", fileobj=reader) as tar:
+            tar.extractall(dest)
 
 
 class SeededFileStore(FileStore):
@@ -233,15 +230,10 @@ class S3Store(Store):
 
 class CompressedPickleSerializer(Serializer):
     def __init__(self):
-        import zstandard
-
-        self.compressor = zstandard.ZstdCompressor(
-            level=zstandard.MAX_COMPRESSION_LEVEL
-        )
-        self.decompressor = zstandard.ZstdDecompressor()
+        self.level = zstd.CompressionParameter.compression_level.bounds()[1]
 
     def serialize(self, data):
-        return self.compressor.compress(pickle.dumps(data))
+        return zstd.compress(pickle.dumps(data), level=self.level)
 
     def unserialize(self, data):
-        return pickle.loads(self.decompressor.decompress(data))
+        return pickle.loads(zstd.decompress(data))

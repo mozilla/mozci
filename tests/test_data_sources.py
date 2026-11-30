@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import concurrent.futures
+import threading
 from pprint import pprint
 from textwrap import dedent
 
@@ -664,6 +666,34 @@ def test_errorsummary_ignores_failures_of_passing_groups(responses):
     assert source.run_test_task_crashes(task_id=task_id) == {
         failing: [("test_failing.html", "@ failing")]
     }
+
+
+def test_treeherder_groups_of_pushes_are_retrieved_in_parallel(monkeypatch):
+    """The groups of a push are retrieved once, while the groups of other pushes can
+    be retrieved at the same time."""
+    source = DataHandler.ALL_SOURCES["treeherder_client"]
+    calls = []
+    # Both pushes are being retrieved at the same time.
+    barrier = threading.Barrier(2, timeout=10)
+
+    def get_push_test_groups(branch, rev):
+        calls.append(rev)
+        barrier.wait()
+        return {f"{rev}-task{i}": {"dom/tests/mochitest.toml": True} for i in range(4)}
+
+    monkeypatch.setattr(source, "get_push_test_groups", get_push_test_groups)
+
+    def groups(rev, i):
+        task = TestTask.create(id=f"{rev}-task{i}", label="test-foo", result="passed")
+        return source.run_test_task_groups(branch="autoland", rev=rev, task=task)
+
+    with concurrent.futures.ThreadPoolExecutor(8) as executor:
+        results = list(
+            executor.map(groups, ["push1"] * 4 + ["push2"] * 4, list(range(4)) * 2)
+        )
+
+    assert results == [{"dom/tests/mochitest.toml": (True, None)}] * 8
+    assert sorted(calls) == ["push1", "push2"]
 
 
 def test_treeherder_groups_might_be_incomplete(responses):

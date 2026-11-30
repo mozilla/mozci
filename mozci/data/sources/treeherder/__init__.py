@@ -3,7 +3,7 @@
 import threading
 from abc import ABC, abstractmethod
 from functools import lru_cache
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 from lru import LRU
 
@@ -32,6 +32,7 @@ MAX_COMPLETE_GROUPS = 125
 
 class BaseTreeherderSource(DataSource, ABC):
     lock = threading.Lock()
+    push_locks: Dict[Tuple[str, str], threading.Lock] = LRU(700)
     groups_cache: Dict[str, Dict[str, bool]] = LRU(7000)
 
     @abstractmethod
@@ -40,8 +41,12 @@ class BaseTreeherderSource(DataSource, ABC):
     def run_test_task_groups(self, branch, rev, task):
         # Use a lock since push.py invokes this across many threads (which is
         # useful for the 'errorsummary' data source, but not here). This ensures
-        # we don't make more than one request to Treeherder.
+        # we don't make more than one request to Treeherder for a push. There is one
+        # lock for each push, so that the groups of several pushes can be retrieved
+        # in parallel.
         with self.lock:
+            push_lock = self.push_locks.setdefault((branch, rev), threading.Lock())
+        with push_lock:
             if task.id not in self.groups_cache:
                 self.groups_cache.update(self.get_push_test_groups(branch, rev))
 

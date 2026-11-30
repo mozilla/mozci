@@ -77,6 +77,7 @@ class SeededFileStore(FileStore):
             with tempfile.TemporaryDirectory() as tempdir:
                 with tempfile.NamedTemporaryFile(suffix=filename) as fh:
                     shutil.copyfileobj(r.raw, fh)
+                    fh.flush()
 
                     if filename.endswith(".tar.zst"):
                         extract_tar_zst(fh.name, tempdir)

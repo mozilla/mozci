@@ -229,8 +229,12 @@ class S3Store(Store):
 
 
 class CompressedPickleSerializer(Serializer):
-    def __init__(self):
-        self.level = zstd.CompressionParameter.compression_level.bounds()[1]
+    # Compressing with higher levels is several times slower (e.g. 6x for 22), for
+    # data which is less than 10% smaller.
+    DEFAULT_LEVEL = 15
+
+    def __init__(self, level=DEFAULT_LEVEL):
+        self.level = level
 
     def serialize(self, data):
         return zstd.compress(pickle.dumps(data), level=self.level)

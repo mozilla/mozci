@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 
 import copy
+import pickle
 import platform
 import time
+from compression import zstd
 from pathlib import Path
 
 import boto3
@@ -11,7 +13,13 @@ import pytest
 import responses
 
 import mozci
-from mozci.util.cache_stores import RenewingFileStore, S3Store, SeededFileStore
+from mozci.configuration import CustomCacheManager
+from mozci.util.cache_stores import (
+    CompressedPickleSerializer,
+    RenewingFileStore,
+    S3Store,
+    SeededFileStore,
+)
 
 here = Path(__file__).resolve().parent
 IS_WINDOWS = "windows" in platform.system().lower()
@@ -247,3 +255,19 @@ def test_s3_store(monkeypatch):
     fs.forget("foo")
     assert delete_calls == 2
     assert fs.get("foo") is None
+
+
+@pytest.mark.parametrize("level", [None, 3])
+def test_compressed_pickle_serializer_level(level):
+    cache_config = {"serializer": "compressedpickle"}
+    if level is not None:
+        cache_config["compression_level"] = level
+    manager = CustomCacheManager(cache_config)
+    serializer = manager._serializer
+    assert isinstance(serializer, CompressedPickleSerializer)
+    assert serializer.level == (15 if level is None else level)
+
+    value = {"a": list(range(1000))}
+    data = serializer.serialize(value)
+    assert data == zstd.compress(pickle.dumps(value), level=serializer.level)
+    assert serializer.unserialize(data) == value

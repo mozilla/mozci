@@ -93,7 +93,14 @@ class CustomCacheManager(CacheManager):
         )
         self.extend("s3", S3Store)
 
-        self.register_serializer("compressedpickle", CompressedPickleSerializer())
+        self.register_serializer(
+            "compressedpickle",
+            CompressedPickleSerializer(
+                cache_config.get(
+                    "compression_level", CompressedPickleSerializer.DEFAULT_LEVEL
+                )
+            ),
+        )
 
         # Now we can manually set the serializer we wanted.
         self._serializer = self._resolve_serializer(

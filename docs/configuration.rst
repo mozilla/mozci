@@ -82,6 +82,17 @@ archive. Otherwise the cache data is assumed to be right at the root of the arch
         prefix = "data/mozci_cache/"
     }
 
+The ``compressedpickle`` serializer stores items as pickles compressed with zstd, with the
+level set by the ``mozci.cache.compression_level`` key (default: ``15``). Higher levels make
+items a little smaller, but are much slower to compress (e.g. the maximum, ``22``, is about 6
+times slower, for items less than 10% smaller).
+
+.. code-block:: toml
+
+    [mozci.cache]
+    serializer = "compressedpickle"
+    compression_level = 15
+
 data_sources
 ````````````
 

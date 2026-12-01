@@ -742,9 +742,9 @@ class Push:
             # to MAX_DEPTH at a time).
             next_id = other.id + 1
             if next_id not in HgRev.JSON_PUSHES_CACHE:
-                depth = max_depth or MAX_DEPTH
+                depth = max_depth - i if max_depth else MAX_DEPTH
                 HgRev.load_json_pushes_between_ids(
-                    self.branch, other.id, next_id + depth - i
+                    self.branch, other.id, next_id + depth
                 )
 
             try:
@@ -764,9 +764,9 @@ class Push:
             # to max_depth at a time).
             prev_id = other.id - 1
             if prev_id not in HgRev.JSON_PUSHES_CACHE:
-                depth = max_depth or MAX_DEPTH
+                depth = max_depth - i if max_depth else MAX_DEPTH
                 HgRev.load_json_pushes_between_ids(
-                    self.branch, max(prev_id - 1 - depth + i, 0), prev_id
+                    self.branch, max(prev_id - 1 - depth, 0), prev_id
                 )
 
             try:

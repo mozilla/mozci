@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import concurrent.futures
 import copy
+import functools
 import itertools
 import json
 import math
@@ -65,6 +66,16 @@ class ToRetriggerOrBackfill:
     backfill: Dict[str, List[TestTask]]
 
 
+@functools.cache
+def thread_pool_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """The thread pool retrieving the results of tasks, shared to avoid spawning
+    threads too often. It is created on first use, so its size (the
+    'thread_pool_size' configuration) can be set from code after importing mozci."""
+    return concurrent.futures.ThreadPoolExecutor(
+        max_workers=config.get("thread_pool_size")
+    )
+
+
 def build_group_summaries(tasks) -> Dict[str, GroupSummary]:
     groups = defaultdict(list)
 
@@ -85,9 +96,6 @@ class Push:
         revs (list): List of revisions of commits in the push (top-most is the first element).
         branch (str): Branch to look on (default: autoland).
     """
-
-    # static thread pool, to avoid spawning threads too often.
-    THREAD_POOL_EXECUTOR = concurrent.futures.ThreadPoolExecutor()
 
     def __init__(self, revs, branch="autoland"):
         if isinstance(revs, str):
@@ -386,7 +394,7 @@ class Push:
         logger.debug(f"Gathering test groups for {self.rev}...")
         done, _ = concurrent.futures.wait(
             [
-                Push.THREAD_POOL_EXECUTOR.submit(
+                thread_pool_executor().submit(
                     lambda task: task.retrieve_results(self), task
                 )
                 for task in tasks

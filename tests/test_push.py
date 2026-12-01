@@ -12,7 +12,13 @@ from mozci.errors import (
     PushNotFound,
     SourcesNotFound,
 )
-from mozci.push import Push, PushStatus, Regressions, ToRetriggerOrBackfill
+from mozci.push import (
+    Push,
+    PushStatus,
+    Regressions,
+    ToRetriggerOrBackfill,
+    _loaded_pushes,
+)
 from mozci.task import GroupResult, GroupSummary, Status, Task, TestTask
 from mozci.util.hgmo import HgRev
 from mozci.util.taskcluster import (
@@ -141,6 +147,53 @@ def create_changesets():
         return changesets
 
     return inner
+
+
+def test_max_loaded_pushes(monkeypatch):
+    monkeypatch.setitem(config._config, "max_loaded_pushes", 2)
+    _loaded_pushes.cache_clear()
+
+    retrieved = []
+
+    def retrieve_tasks(push):
+        retrieved.append(push.rev)
+        return [Task.create(id=push.rev[:10], label="test-task")]
+
+    monkeypatch.setattr(Push, "_retrieve_tasks", retrieve_tasks)
+    try:
+        pushes = [Push(c * 40, "autoland") for c in "abc"]
+        for push in pushes:
+            assert push.tasks[0].id == push.rev[:10]
+            assert push.label_summaries.keys() == {"test-task"}
+
+        # The tasks of the first push were released, with the summaries built from
+        # them, while the others are still in memory.
+        assert "_tasks" not in vars(pushes[0])
+        assert "_label_summaries" not in vars(pushes[0])
+        assert all("_tasks" in vars(push) for push in pushes[1:])
+        assert retrieved == [c * 40 for c in "abc"]
+
+        # They are retrieved again when needed, releasing the tasks of the push
+        # loaded first among the others.
+        assert pushes[0].tasks[0].id == "a" * 10
+        assert retrieved == [c * 40 for c in "abca"]
+        assert "_tasks" not in vars(pushes[1])
+        assert "_tasks" in vars(pushes[2])
+    finally:
+        _loaded_pushes.cache_clear()
+
+
+def test_unlimited_loaded_pushes(monkeypatch):
+    _loaded_pushes.cache_clear()
+    monkeypatch.setattr(Push, "_retrieve_tasks", lambda push: [])
+    try:
+        assert _loaded_pushes() is None
+        pushes = [Push(c * 40, "autoland") for c in "abc"]
+        for push in pushes:
+            assert push.tasks == []
+        assert all("_tasks" in vars(push) for push in pushes)
+    finally:
+        _loaded_pushes.cache_clear()
 
 
 def test_create_push(responses):

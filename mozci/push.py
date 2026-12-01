@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import concurrent.futures
 import copy
+import functools
 import itertools
 import json
 import math
@@ -11,6 +12,7 @@ from enum import Enum
 from typing import Dict, Iterator, List, Optional, Set, Tuple, Union
 
 from loguru import logger
+from lru import LRU
 
 from mozci import config, data
 from mozci.attribution import RETAIN, AttributionAnalysis, Verdict
@@ -63,6 +65,17 @@ class ToRetriggerOrBackfill:
     real_retrigger: Dict[str, List[TestTask]]
     intermittent_retrigger: Dict[str, List[TestTask]]
     backfill: Dict[str, List[TestTask]]
+
+
+@functools.cache
+def _loaded_pushes() -> Optional[LRU]:
+    """The pushes whose tasks are in memory, when their number is limited (the
+    'max_loaded_pushes' configuration): beyond it, the tasks of the pushes loaded
+    first are released."""
+    size = config.get("max_loaded_pushes")
+    if size is None:
+        return None
+    return LRU(size, callback=lambda _, push: push.release_tasks())
 
 
 def build_group_summaries(tasks) -> Dict[str, GroupSummary]:
@@ -330,6 +343,24 @@ class Push:
         Returns:
             list: A list of `Task` objects.
         """
+        tasks = self._retrieve_tasks()
+        loaded_pushes = _loaded_pushes()
+        if loaded_pushes is not None:
+            loaded_pushes[id(self)] = self
+        return tasks
+
+    def release_tasks(self):
+        """Release the tasks of the push, and the summaries built from them, to free
+        memory: they are retrieved again (e.g. from the cache) when needed."""
+        for name in (
+            "tasks",
+            "config_group_summaries",
+            "group_summaries",
+            "label_summaries",
+        ):
+            self.__dict__.pop(f"_{name}", None)
+
+    def _retrieve_tasks(self):
         cached_tasks = config.cache.get(f"{self.push_uuid}/tasks")
         # Push is supposedly finalized, if a cache exists we can return it as tasks should've finished running
         if self.is_finalized and cached_tasks is not None:

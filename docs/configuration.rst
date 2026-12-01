@@ -123,6 +123,24 @@ It can also be set from code, before mozci makes any request:
 
     config.set(user_agent="my-project")
 
+max_loaded_pushes
+`````````````````
+
+The maximum number of pushes whose tasks are kept in memory (default: no limit).
+Beyond it, the tasks of the pushes loaded first, and the summaries built from
+them, are released, and they are retrieved again (from the cache, if one is
+configured) when needed. This bounds the memory used to analyze many pushes in a
+single process, as pushes keep references to their parents and children. It
+should be larger than the number of pushes one analysis uses (e.g. the pushes
+around a backed-out push, and the other landings of its bugs), otherwise their
+tasks are retrieved several times. It can be set from code before mozci retrieves
+the tasks of a push.
+
+.. code-block:: toml
+
+    [mozci]
+    max_loaded_pushes = 300
+
 verbose
 ```````
 

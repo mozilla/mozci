@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 
 import copy
+import email.utils
 import pickle
 import platform
 import time
 from compression import zstd
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import boto3
@@ -111,13 +113,17 @@ def test_renewing_file_store(tmpdir, monkeypatch):
     assert fs.get("foo") is None
 
 
-def test_s3_store(monkeypatch):
+@pytest.mark.parametrize("lifecycle", [True, False])
+def test_s3_store(monkeypatch, lifecycle):
     s3_data = {}
     s3_metadata = {}
+    s3_last_modified = {}
     copy_calls = 0
     get_credentials_calls = 0
     delete_calls = 0
     expire_token = False
+    # The lifetime of objects in the bucket, when it has an expiration rule.
+    lifetime = timedelta(days=90)
 
     def mock_client(t, aws_access_key_id, aws_secret_access_key, aws_session_token):
         assert t == "s3"
@@ -133,35 +139,14 @@ def test_s3_store(monkeypatch):
                 return self.data
 
         class Client:
-            def head_object(self, Bucket, Key):
-                nonlocal s3_data, s3_metadata, expire_token
-                assert Bucket == "myBucket"
-                assert Key == "data/mozci_cache/foo"
-
-                if expire_token:
-                    expire_token = False
-                    raise botocore.exceptions.ClientError(
-                        {"Error": {"Code": "ExpiredToken"}}, "HeadObject"
-                    )
-
-                if (Bucket, Key) in s3_data:
-                    if (Bucket, Key) in s3_metadata:
-                        return {"Metadata": copy.deepcopy(s3_metadata[(Bucket, Key)])}
-                    else:
-                        return {"Metadata": {}}
-                else:
-                    raise botocore.exceptions.ClientError(
-                        {"Error": {"Code": "404"}}, "head"
-                    )
-
             def put_object(self, Body, Bucket, Key):
-                nonlocal s3_data
                 assert Bucket == "myBucket"
                 assert Key == "data/mozci_cache/foo"
                 s3_data[(Bucket, Key)] = Body
+                s3_last_modified[(Bucket, Key)] = datetime.now(timezone.utc)
 
             def copy_object(self, Bucket, CopySource, Key, Metadata, MetadataDirective):
-                nonlocal s3_metadata, copy_calls
+                nonlocal copy_calls
                 assert Bucket == "myBucket"
                 assert Key == "data/mozci_cache/foo"
                 assert CopySource["Bucket"] == "myBucket"
@@ -170,14 +155,40 @@ def test_s3_store(monkeypatch):
                     assert Metadata != s3_metadata[(Bucket, Key)]
                 assert MetadataDirective == "REPLACE"
                 s3_metadata[(Bucket, Key)] = copy.deepcopy(Metadata)
+                s3_last_modified[(Bucket, Key)] = datetime.now(timezone.utc)
 
                 copy_calls += 1
 
             def get_object(self, Bucket, Key):
-                nonlocal s3_data
+                nonlocal expire_token
                 assert Bucket == "myBucket"
                 assert Key == "data/mozci_cache/foo"
-                return {"Body": Response(s3_data[(Bucket, Key)])}
+
+                if expire_token:
+                    expire_token = False
+                    raise botocore.exceptions.ClientError(
+                        {"Error": {"Code": "ExpiredToken"}}, "GetObject"
+                    )
+
+                if (Bucket, Key) not in s3_data:
+                    raise botocore.exceptions.ClientError(
+                        {"Error": {"Code": "NoSuchKey"}}, "GetObject"
+                    )
+
+                last_modified = s3_last_modified[(Bucket, Key)]
+                response = {
+                    "Body": Response(s3_data[(Bucket, Key)]),
+                    "Metadata": copy.deepcopy(s3_metadata.get((Bucket, Key), {})),
+                    "LastModified": last_modified,
+                }
+                if lifecycle:
+                    expiry_date = email.utils.format_datetime(
+                        last_modified + lifetime, usegmt=True
+                    )
+                    response["Expiration"] = (
+                        f'expiry-date="{expiry_date}", rule-id="cleanup"'
+                    )
+                return response
 
             def delete_object(self, Bucket, Key):
                 nonlocal delete_calls
@@ -185,7 +196,7 @@ def test_s3_store(monkeypatch):
                 assert Key == "data/mozci_cache/foo"
 
                 del s3_data[(Bucket, Key)]
-                del s3_metadata[(Bucket, Key)]
+                s3_metadata.pop((Bucket, Key), None)
 
                 delete_calls += 1
 
@@ -194,6 +205,8 @@ def test_s3_store(monkeypatch):
         return Client()
 
     monkeypatch.setattr(boto3, "client", mock_client)
+    # Don't reuse the clients created by other tests.
+    monkeypatch.setattr(mozci.util.cache_stores, "S3_CLIENTS", {})
 
     def mock_get_s3_credentials(bucket, prefix):
         nonlocal get_credentials_calls
@@ -211,6 +224,12 @@ def test_s3_store(monkeypatch):
         mozci.util.cache_stores, "get_s3_credentials", mock_get_s3_credentials
     )
 
+    def age(days):
+        """Make the object look like it was last modified `days` days ago."""
+        s3_last_modified[("myBucket", "data/mozci_cache/foo")] = datetime.now(
+            timezone.utc
+        ) - timedelta(days=days)
+
     config = {
         "bucket": "myBucket",
         "prefix": "data/mozci_cache/",
@@ -223,32 +242,41 @@ def test_s3_store(monkeypatch):
     assert fs.get("foo") is None
     assert get_credentials_calls == 1
 
-    # Store an element in the cache.
+    # Store an element in the cache. It is not renewed while more than half of its
+    # lifetime is left.
     fs.put("foo", "bar", 1)
     assert fs.get("foo") == "bar"
-    assert copy_calls == 1
+    age(44)
+    assert fs.get("foo") == "bar"
+    assert copy_calls == 0
     assert get_credentials_calls == 1
 
-    # Ensure we update the metadata to renew the item expiration.
+    # It is renewed when less than half of its lifetime is left, if it expires.
+    age(46)
     assert fs.get("foo") == "bar"
-    assert copy_calls == 2
-    assert get_credentials_calls == 1
+    assert copy_calls == (1 if lifecycle else 0)
+    assert fs.get("foo") == "bar"
+    assert copy_calls == (1 if lifecycle else 0)
+
+    # Renew it again, to check that its metadata changes each time.
+    age(46)
+    assert fs.get("foo") == "bar"
+    assert copy_calls == (2 if lifecycle else 0)
 
     # Re-request AWS credentials if they expired.
     expire_token = True
     assert fs.get("foo") == "bar"
-    assert copy_calls == 3
     assert get_credentials_calls == 2
 
     # Delete object if the stored data is broken.
     s3_data[("myBucket", "data/mozci_cache/foo")] = "goo"
     assert fs.get("foo") is None
     assert delete_calls == 1
+    assert copy_calls == (2 if lifecycle else 0)
 
     # Store an element in the cache.
     fs.put("foo", "bar", 1)
     assert fs.get("foo") == "bar"
-    assert copy_calls == 5
     assert get_credentials_calls == 2
 
     # Forget an element.

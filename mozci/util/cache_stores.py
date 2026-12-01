@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
+import email.utils
 import os
 import pickle
+import re
 import shutil
 import tarfile
 import tempfile
 import threading
 from compression import zstd
+from datetime import datetime, timezone
 
 import taskcluster
 from cachy.contracts.store import Store
@@ -128,6 +131,10 @@ def get_s3_credentials(bucket, prefix):
     return response["credentials"]
 
 
+# The expiry date in the x-amz-expiration header, e.g.
+# 'expiry-date="Tue, 02 Mar 2027 00:00:00 GMT", rule-id="cleanup"'.
+EXPIRY_DATE_RE = re.compile(r'expiry-date="([^"]+)"')
+
 S3_CLIENTS_LOCK = threading.Lock()
 S3_CLIENTS = {}
 
@@ -187,34 +194,50 @@ class S3Store(Store):
     def _get(self, key):
         import botocore
 
-        # Copy the object onto itself to extend its expiration.
         try:
-            head = self._client.head_object(Bucket=self._bucket, Key=self._key(key))
-
-            # Change its metadata, or Amazon will complain.
-            metadata = head["Metadata"]
-            metadata["id"] = "1" if "id" in metadata and metadata["id"] == "0" else "0"
-
-            self._client.copy_object(
-                Bucket=self._bucket,
-                CopySource={"Bucket": self._bucket, "Key": self._key(key)},
-                Key=self._key(key),
-                Metadata=metadata,
-                MetadataDirective="REPLACE",
-            )
+            response = self._client.get_object(Bucket=self._bucket, Key=self._key(key))
         except botocore.exceptions.ClientError as ex:
-            if ex.response["Error"]["Code"] == "404":
+            if ex.response["Error"]["Code"] in ("404", "NoSuchKey"):
                 return None
             raise
 
-        response = self._client.get_object(Bucket=self._bucket, Key=self._key(key))
-        data = response["Body"].read()
         try:
-            return self.unserialize(data)
+            value = self.unserialize(response["Body"].read())
         except Exception:
             # The object is broken, let's delete it.
             self.forget(key)
             return None
+
+        if self._expires_soon(response):
+            self._renew(key, response.get("Metadata", {}))
+
+        return value
+
+    @staticmethod
+    def _expires_soon(response):
+        """Whether less than half of the lifetime of an object is left, according to
+        the expiration rule of the bucket that applies to it (objects without one
+        never expire)."""
+        match = EXPIRY_DATE_RE.search(response.get("Expiration", ""))
+        if match is None:
+            return False
+        expiry_date = email.utils.parsedate_to_datetime(match.group(1))
+        last_modified = response["LastModified"]
+        renewal_date = last_modified + (expiry_date - last_modified) / 2
+        return datetime.now(timezone.utc) >= renewal_date
+
+    def _renew(self, key, metadata):
+        """Copy the object onto itself to extend its expiration."""
+        # Change its metadata, or Amazon will complain.
+        metadata["id"] = "1" if metadata.get("id") == "0" else "0"
+
+        self._client.copy_object(
+            Bucket=self._bucket,
+            CopySource={"Bucket": self._bucket, "Key": self._key(key)},
+            Key=self._key(key),
+            Metadata=metadata,
+            MetadataDirective="REPLACE",
+        )
 
     def get(self, key):
         return self._retry_if_expired(lambda: self._get(key))

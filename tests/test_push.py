@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
 
+import itertools
+import json
+import math
+import re
 from itertools import count
 
 import pytest
@@ -14,6 +18,7 @@ from mozci.errors import (
 )
 from mozci.push import Push, PushStatus, Regressions, ToRetriggerOrBackfill
 from mozci.task import GroupResult, GroupSummary, Status, Task, TestTask
+from mozci.util.defs import MAX_DEPTH
 from mozci.util.hgmo import HgRev
 from mozci.util.taskcluster import (
     PRODUCTION_TASKCLUSTER_ROOT_URL,
@@ -979,6 +984,58 @@ def test_iterate_parents(responses):
     for other in push._iterate_parents(depth):
         assert other.id == push_id
         push_id -= 1
+
+
+@pytest.mark.parametrize("direction", ["children", "parents"])
+def test_iterate_without_max_depth(monkeypatch, responses, direction):
+    """Iterating beyond MAX_DEPTH without a maximum depth keeps loading the
+    json-pushes of several pushes at a time, instead of empty ranges and then one
+    push at a time."""
+    monkeypatch.setattr(HgRev, "JSON_PUSHES_CACHE", {})
+    rev = "a" * 40
+    branch = "integration/autoland"
+    push = Push(rev, branch)
+    push_id = 1000
+
+    responses.add(
+        responses.GET,
+        f"https://hg.mozilla.org/{branch}/json-automationrelevance/{rev}",
+        json={"changesets": [{"pushid": push_id}]},
+        status=200,
+    )
+
+    ranges = []
+
+    def json_pushes(request):
+        start = int(request.params["startID"])
+        end = int(request.params["endID"])
+        ranges.append((start, end))
+        pushes = {
+            i: {
+                "changesets": [{"node": f"{i:040}", "desc": "Bug 1234567"}],
+                "date": 1,
+            }
+            for i in range(start + 1, end + 1)
+        }
+        return (200, {}, json.dumps({"pushes": pushes}))
+
+    responses.add_callback(
+        responses.GET,
+        re.compile(rf"https://hg.mozilla.org/{branch}/json-pushes\?.*"),
+        callback=json_pushes,
+    )
+
+    iterate = (
+        push._iterate_children if direction == "children" else push._iterate_parents
+    )
+    step = 1 if direction == "children" else -1
+    num = 3 * MAX_DEPTH
+    for i, other in enumerate(itertools.islice(iterate(), num)):
+        assert other.id == push_id + step * i
+
+    assert all(start < end for start, end in ranges)
+    # Each query loads MAX_DEPTH + 1 pushes.
+    assert len(ranges) == math.ceil((num - 1) / (MAX_DEPTH + 1))
 
 
 def test_get_test_selection_data_from_cache(responses):

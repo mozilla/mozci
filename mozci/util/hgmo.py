@@ -75,7 +75,10 @@ class HgRev:
 
     # instance cache
     CACHE: Dict[Tuple[str, str], HgRev] = LRU(1000)
-    JSON_PUSHES_CACHE: Dict[int, HgPush] = LRU(1000)
+    # Large enough for the attribution analysis of a push to look for other landings
+    # of its bugs up to 1000 pushes before it and 1000 pushes after its backout (see
+    # mozci.attribution.RELAND_MAX_DISTANCE) without evicting the pushes around it.
+    JSON_PUSHES_CACHE: Dict[int, HgPush] = LRU(3000)
 
     def __init__(self, rev, branch="autoland"):
         self.context = {

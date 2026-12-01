@@ -123,6 +123,20 @@ It can also be set from code, before mozci makes any request:
 
     config.set(user_agent="my-project")
 
+thread_pool_size
+````````````````
+
+The number of threads retrieving the results of the tasks of a push, e.g. their
+errorsummary artifacts (default: Python's ``ThreadPoolExecutor`` default, i.e.
+the number of CPUs plus 4, up to 32). Retrieving results mostly waits for HTTP
+requests, so a larger pool speeds it up on machines with few CPUs. It can be set
+from code before mozci retrieves the tasks of a push.
+
+.. code-block:: toml
+
+    [mozci]
+    thread_pool_size = 64
+
 verbose
 ```````
 

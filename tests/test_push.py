@@ -12,7 +12,13 @@ from mozci.errors import (
     PushNotFound,
     SourcesNotFound,
 )
-from mozci.push import Push, PushStatus, Regressions, ToRetriggerOrBackfill
+from mozci.push import (
+    Push,
+    PushStatus,
+    Regressions,
+    ToRetriggerOrBackfill,
+    thread_pool_executor,
+)
 from mozci.task import GroupResult, GroupSummary, Status, Task, TestTask
 from mozci.util.hgmo import HgRev
 from mozci.util.taskcluster import (
@@ -141,6 +147,17 @@ def create_changesets():
         return changesets
 
     return inner
+
+
+def test_thread_pool_size(monkeypatch):
+    monkeypatch.setitem(config._config, "thread_pool_size", 3)
+    thread_pool_executor.cache_clear()
+    try:
+        assert thread_pool_executor()._max_workers == 3
+        assert thread_pool_executor() is thread_pool_executor()
+    finally:
+        thread_pool_executor().shutdown()
+        thread_pool_executor.cache_clear()
 
 
 def test_create_push(responses):

@@ -21,7 +21,7 @@ boto3 = {version = "~1", optional = true}
 python3-memcached = {version = "~1", optional = true}
 redis = {version = ">=8.1.0,<9", optional = true}
 requests = "~2"
-pyyaml = ">=6.0.4,<7"
+pyyaml = ">=6.0.5,<7"
 taskcluster = ">=117.2.0"
 lru-dict = "^1.4.1"
 
